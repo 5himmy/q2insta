@@ -980,12 +980,16 @@ void Cmd_Nextmap_f(edict_t *ent)
 	}
 }
 
+// Forward declarations for vote functions
+void Cmd_Yes_f(edict_t *ent);
+void Cmd_No_f(edict_t *ent);
+
 /*
 =================
 Cmd_Vote_f
 
 Handles vote commands.
-Usage: vote map <mapname>
+Usage: vote map <mapname> | vote yes | vote no
 =================
 */
 void Cmd_Vote_f(edict_t *ent)
@@ -995,11 +999,23 @@ void Cmd_Vote_f(edict_t *ent)
 	int players, votes_needed;
 
 	if (gi.argc() < 2) {
-		gi.cprintf(ent, PRINT_HIGH, "Usage: vote map <mapname>\n");
+		gi.cprintf(ent, PRINT_HIGH, "Usage: vote map <mapname> | vote yes | vote no\n");
 		return;
 	}
 
 	type = gi.argv(1);
+
+	// Handle "vote yes"
+	if (Q_stricmp(type, "yes") == 0) {
+		Cmd_Yes_f(ent);
+		return;
+	}
+
+	// Handle "vote no"
+	if (Q_stricmp(type, "no") == 0) {
+		Cmd_No_f(ent);
+		return;
+	}
 
 	if (Q_stricmp(type, "map") == 0) {
 		// Check if map votes are enabled
@@ -1056,9 +1072,9 @@ void Cmd_Vote_f(edict_t *ent)
 
 		gi.bprintf(PRINT_HIGH, "%s called a vote to change map to '%s'. (%d/%d votes needed)\n",
 			ent->client->pers.netname, arg, level.vote_yes, votes_needed);
-		gi.bprintf(PRINT_HIGH, "Type 'yes' or 'no' to vote. %.0f seconds remaining.\n", g_vote_time->value);
+		gi.bprintf(PRINT_HIGH, "Type 'vote yes' or 'vote no' to vote. %.0f seconds remaining.\n", g_vote_time->value);
 	} else {
-		gi.cprintf(ent, PRINT_HIGH, "Unknown vote type. Usage: vote map <mapname>\n");
+		gi.cprintf(ent, PRINT_HIGH, "Unknown vote type. Usage: vote map <mapname> | vote yes | vote no\n");
 	}
 }
 
