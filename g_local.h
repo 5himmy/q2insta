@@ -292,6 +292,9 @@ typedef struct
 	int			num_items;
 
 	qboolean	autosaved;
+
+	// game directory for file paths
+	char		gamedir[MAX_QPATH];
 } game_locals_t;
 
 
@@ -339,6 +342,14 @@ typedef struct
 	int			body_que;			// dead bodies
 
 	int			power_cubes;		// ugly necessity for coop
+
+	// vote system
+	qboolean	vote_active;
+	char		vote_map[MAX_QPATH];
+	float		vote_endtime;
+	int			vote_yes;
+	int			vote_no;
+	edict_t		*vote_initiator;
 } level_locals_t;
 
 
@@ -558,6 +569,10 @@ extern	cvar_t	*flood_waitdelay;
 
 extern	cvar_t	*sv_maplist;
 
+// vote system
+extern	cvar_t	*g_vote_time;
+extern	cvar_t	*g_vote_mask;
+
 #ifdef SSP_SPAWN_PROTECT
 extern	cvar_t	*tune_spawn_prot_time;
 extern	cvar_t	*tune_spawn_attack_unprot;
@@ -707,6 +722,15 @@ extern	gitem_t	itemlist[];
 //
 void Cmd_Help_f (edict_t *ent);
 void Cmd_Score_f (edict_t *ent);
+
+//
+// g_main.c
+//
+char *LoadMaplistFromFile(const char *filename);
+char *GetMaplistString(void);
+qboolean IsMapInMaplist(const char *mapname);
+char *GetNextMapInList(void);
+void CheckVote(void);
 
 //
 // g_items.c
@@ -993,6 +1017,7 @@ typedef struct
 	vec3_t		cmd_angles;			// angles sent over in the last command
 
 	qboolean	spectator;			// client is a spectator
+	int			vote;				// 0 = not voted, 1 = yes, -1 = no
 } client_respawn_t;
 
 // this structure is cleared on each PutClientInServer(),
@@ -1230,4 +1255,3 @@ struct edict_s
 	moveinfo_t		moveinfo;
 	monsterinfo_t	monsterinfo;
 };
-

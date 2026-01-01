@@ -71,6 +71,10 @@ cvar_t	*flood_waitdelay;
 
 cvar_t	*sv_maplist;
 
+// vote system
+cvar_t	*g_vote_time;
+cvar_t	*g_vote_mask;
+
 #ifdef SSP_SPAWN_PROTECT
 cvar_t	*tune_spawn_prot_time;
 cvar_t	*tune_spawn_attack_unprot;
@@ -279,6 +283,278 @@ void ClientEndServerFrames (void)
 
 }
 
+// Forward declaration
+edict_t *CreateTargetChangeLevel(char *map);
+
+/*
+=================
+LoadMaplistFromFile
+
+Loads map names from a text file, returns malloc'd string with space-separated maps.
+Caller must free the returned string.
+Returns NULL on failure.
+=================
+*/
+char *LoadMaplistFromFile(const char *filename)
+{
+	FILE *f;
+	char line[MAX_QPATH];
+	char fullpath[MAX_QPATH * 2];
+	char *buffer;
+	size_t buffer_size = 4096;
+	size_t buffer_used = 0;
+	size_t len;
+
+	// Construct full path: gamedir/filename
+	Com_sprintf(fullpath, sizeof(fullpath), "%s/%s", game.gamedir, filename);
+
+	f = fopen(fullpath, "r");
+	if (!f) {
+		gi.dprintf("LoadMaplistFromFile: couldn't open %s\n", fullpath);
+		return NULL;
+	}
+
+	buffer = malloc(buffer_size);
+	if (!buffer) {
+		fclose(f);
+		return NULL;
+	}
+	buffer[0] = '\0';
+
+	while (fgets(line, sizeof(line), f)) {
+		// Strip trailing whitespace/newlines
+		len = strlen(line);
+		while (len > 0 && (line[len-1] == '\n' || line[len-1] == '\r' || 
+		                   line[len-1] == ' ' || line[len-1] == '\t')) {
+			line[--len] = '\0';
+		}
+		
+		// Skip empty lines and comments
+		if (len == 0 || line[0] == '#' || line[0] == '/')
+			continue;
+
+		// Grow buffer if needed
+		if (buffer_used + len + 2 > buffer_size) {
+			buffer_size *= 2;
+			buffer = realloc(buffer, buffer_size);
+			if (!buffer) {
+				fclose(f);
+				return NULL;
+			}
+		}
+
+		// Append map name with space separator
+		if (buffer_used > 0) {
+			buffer[buffer_used++] = ' ';
+		}
+		strcpy(buffer + buffer_used, line);
+		buffer_used += len;
+	}
+
+	fclose(f);
+
+	if (buffer_used == 0) {
+		free(buffer);
+		return NULL;
+	}
+
+	gi.dprintf("LoadMaplistFromFile: loaded %s (%zu maps)\n", fullpath, buffer_used > 0 ? 1 : 0);
+	return buffer;
+}
+
+/*
+=================
+GetMaplistString
+
+Returns the maplist string (either from cvar or from file).
+Caller must free the returned string.
+Returns NULL if no maplist is configured.
+=================
+*/
+char *GetMaplistString(void)
+{
+	size_t len;
+
+	if (!sv_maplist->string || !*sv_maplist->string)
+		return NULL;
+
+	len = strlen(sv_maplist->string);
+	if (len > 4 && Q_stricmp(sv_maplist->string + len - 4, ".txt") == 0) {
+		return LoadMaplistFromFile(sv_maplist->string);
+	} else {
+		return strdup(sv_maplist->string);
+	}
+}
+
+/*
+=================
+IsMapInMaplist
+
+Checks if a map name exists in the maplist.
+Returns true if found.
+=================
+*/
+qboolean IsMapInMaplist(const char *mapname)
+{
+	char *s, *t;
+	static const char *seps = " ,\n\r";
+	qboolean found = false;
+
+	s = GetMaplistString();
+	if (!s)
+		return false;
+
+	t = strtok(s, seps);
+	while (t != NULL) {
+		if (Q_stricmp(t, mapname) == 0) {
+			found = true;
+			break;
+		}
+		t = strtok(NULL, seps);
+	}
+	free(s);
+	return found;
+}
+
+/*
+=================
+GetNextMapInList
+
+Returns the next map in the maplist after the current map.
+Returns first map if current map is last or not found.
+Caller must free the returned string.
+Returns NULL if no maplist.
+=================
+*/
+char *GetNextMapInList(void)
+{
+	char *s, *t, *first = NULL, *next = NULL;
+	static const char *seps = " ,\n\r";
+	qboolean found_current = false;
+
+	s = GetMaplistString();
+	if (!s)
+		return NULL;
+
+	t = strtok(s, seps);
+	while (t != NULL) {
+		if (!first)
+			first = strdup(t);
+		
+		if (found_current) {
+			next = strdup(t);
+			break;
+		}
+		
+		if (Q_stricmp(t, level.mapname) == 0) {
+			found_current = true;
+		}
+		t = strtok(NULL, seps);
+	}
+	free(s);
+
+	if (next)
+		return next;
+	if (first)
+		return first;
+	return NULL;
+}
+
+/*
+=================
+CountPlayers
+
+Returns the number of connected non-spectator players.
+=================
+*/
+static int CountPlayers(void)
+{
+	int i, count = 0;
+	edict_t *ent;
+
+	for (i = 0; i < maxclients->value; i++) {
+		ent = g_edicts + 1 + i;
+		if (!ent->inuse || !ent->client)
+			continue;
+		if (ent->client->resp.spectator)
+			continue;
+		count++;
+	}
+	return count;
+}
+
+/*
+=================
+ResetVotes
+
+Clears all player votes.
+=================
+*/
+static void ResetVotes(void)
+{
+	int i;
+	edict_t *ent;
+
+	for (i = 0; i < maxclients->value; i++) {
+		ent = g_edicts + 1 + i;
+		if (!ent->inuse || !ent->client)
+			continue;
+		ent->client->resp.vote = 0;
+	}
+	level.vote_active = false;
+	level.vote_yes = 0;
+	level.vote_no = 0;
+	level.vote_map[0] = '\0';
+	level.vote_initiator = NULL;
+}
+
+/*
+=================
+CheckVote
+
+Called every frame to check vote status.
+=================
+*/
+void CheckVote(void)
+{
+	int players, votes_needed;
+
+	if (!level.vote_active)
+		return;
+
+	// Check if vote has timed out
+	if (level.time > level.vote_endtime) {
+		gi.bprintf(PRINT_HIGH, "Vote for map '%s' failed (timed out).\n", level.vote_map);
+		ResetVotes();
+		return;
+	}
+
+	// Count players and calculate votes needed
+	players = CountPlayers();
+	if (players < 1) {
+		ResetVotes();
+		return;
+	}
+
+	votes_needed = (players / 2) + 1;  // More than 50%
+
+	// Check if vote passed
+	if (level.vote_yes >= votes_needed) {
+		gi.bprintf(PRINT_HIGH, "Vote passed! Changing map to '%s'.\n", level.vote_map);
+		Com_sprintf(level.nextmap, sizeof(level.nextmap), "%s", level.vote_map);
+		ResetVotes();
+		BeginIntermission(CreateTargetChangeLevel(level.nextmap));
+		return;
+	}
+
+	// Check if vote cannot pass (too many no votes)
+	if (level.vote_no >= votes_needed) {
+		gi.bprintf(PRINT_HIGH, "Vote for map '%s' failed.\n", level.vote_map);
+		ResetVotes();
+		return;
+	}
+}
+
 /*
 =================
 CreateTargetChangeLevel
@@ -309,6 +585,7 @@ void EndDMLevel (void)
 	edict_t		*ent;
 	char *s, *t, *f;
 	static const char *seps = " ,\n\r";
+	size_t len;
 
 	// stay on same level flag
 	if ((int)dmflags->value & DF_SAME_LEVEL)
@@ -319,28 +596,37 @@ void EndDMLevel (void)
 
 	// see if it's in the map list
 	if (*sv_maplist->string) {
-		s = strdup(sv_maplist->string);
-		f = NULL;
-		t = strtok(s, seps);
-		while (t != NULL) {
-			if (Q_stricmp(t, level.mapname) == 0) {
-				// it's in the list, go to the next one
-				t = strtok(NULL, seps);
-				if (t == NULL) { // end of list, go to first one
-					if (f == NULL) // there isn't a first one, same level
-						BeginIntermission (CreateTargetChangeLevel (level.mapname) );
-					else
-						BeginIntermission (CreateTargetChangeLevel (f) );
-				} else
-					BeginIntermission (CreateTargetChangeLevel (t) );
-				free(s);
-				return;
-			}
-			if (!f)
-				f = t;
-			t = strtok(NULL, seps);
+		// Check if sv_maplist is a .txt file
+		len = strlen(sv_maplist->string);
+		if (len > 4 && Q_stricmp(sv_maplist->string + len - 4, ".txt") == 0) {
+			s = LoadMaplistFromFile(sv_maplist->string);
+		} else {
+			s = strdup(sv_maplist->string);
 		}
-		free(s);
+
+		if (s) {
+			f = NULL;
+			t = strtok(s, seps);
+			while (t != NULL) {
+				if (Q_stricmp(t, level.mapname) == 0) {
+					// it's in the list, go to the next one
+					t = strtok(NULL, seps);
+					if (t == NULL) { // end of list, go to first one
+						if (f == NULL) // there isn't a first one, same level
+							BeginIntermission (CreateTargetChangeLevel (level.mapname) );
+						else
+							BeginIntermission (CreateTargetChangeLevel (f) );
+					} else
+						BeginIntermission (CreateTargetChangeLevel (t) );
+					free(s);
+					return;
+				}
+				if (!f)
+					f = t;
+				t = strtok(NULL, seps);
+			}
+			free(s);
+		}
 	}
 
 	if (level.nextmap[0]) // go to a specific map
@@ -494,7 +780,9 @@ void G_RunFrame (void)
 	// see if it is time to end a deathmatch
 	CheckDMRules ();
 
+	// check vote status
+	CheckVote ();
+
 	// build the playerstate_t structures for all players
 	ClientEndServerFrames ();
 }
-

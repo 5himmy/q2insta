@@ -151,7 +151,19 @@ is loaded.
 */
 void InitGame (void)
 {
+	cvar_t	*game_cvar;
+
 	gi.dprintf ("==== InitGame ====\n");
+
+	// Get game directory for file paths
+	game_cvar = gi.cvar("game", "", 0);
+	if (game_cvar && game_cvar->string[0]) {
+		strncpy(game.gamedir, game_cvar->string, sizeof(game.gamedir) - 1);
+		game.gamedir[sizeof(game.gamedir) - 1] = '\0';
+	} else {
+		strcpy(game.gamedir, "baseq2");
+	}
+	gi.dprintf("Game directory: %s\n", game.gamedir);
 
 	gun_x = gi.cvar ("gun_x", "0", 0);
 	gun_y = gi.cvar ("gun_y", "0", 0);
@@ -201,6 +213,10 @@ void InitGame (void)
 
 	// dm map list
 	sv_maplist = gi.cvar ("sv_maplist", "", 0);
+
+	// vote system
+	g_vote_time = gi.cvar ("g_vote_time", "30", 0);  // vote duration in seconds
+	g_vote_mask = gi.cvar ("g_vote_mask", "1", 0);   // 1 = map votes enabled
 
 #ifdef SSP_SPAWN_PROTECT
 	tune_spawn_prot_time = gi.cvar ("tune_spawn_prot_time", "2.0", 0);

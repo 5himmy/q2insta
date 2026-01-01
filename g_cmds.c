@@ -914,6 +914,242 @@ void Cmd_PlayerList_f(edict_t *ent)
 	gi.cprintf(ent, PRINT_HIGH, "%s", text);
 }
 
+/*
+=================
+Cmd_Maplist_f
+
+Shows the map pool to the client.
+=================
+*/
+void Cmd_Maplist_f(edict_t *ent)
+{
+	char *s, *t;
+	char output[1400];
+	int count = 0;
+	static const char *seps = " ,\n\r";
+
+	s = GetMaplistString();
+	if (!s) {
+		gi.cprintf(ent, PRINT_HIGH, "No maplist configured.\n");
+		return;
+	}
+
+	output[0] = '\0';
+	strcat(output, "Map pool:\n");
+
+	t = strtok(s, seps);
+	while (t != NULL) {
+		if (strlen(output) + strlen(t) + 4 > sizeof(output) - 50) {
+			strcat(output, "...\n");
+			break;
+		}
+		strcat(output, "  ");
+		strcat(output, t);
+		strcat(output, "\n");
+		count++;
+		t = strtok(NULL, seps);
+	}
+	free(s);
+
+	gi.cprintf(ent, PRINT_HIGH, "%s%d maps total.\n", output, count);
+}
+
+/*
+=================
+Cmd_Nextmap_f
+
+Shows the next map in the rotation.
+=================
+*/
+void Cmd_Nextmap_f(edict_t *ent)
+{
+	char *next;
+
+	// If a vote passed and set level.nextmap, show that
+	if (level.nextmap[0]) {
+		gi.cprintf(ent, PRINT_HIGH, "Next map: %s\n", level.nextmap);
+		return;
+	}
+
+	next = GetNextMapInList();
+	if (next) {
+		gi.cprintf(ent, PRINT_HIGH, "Next map: %s\n", next);
+		free(next);
+	} else {
+		gi.cprintf(ent, PRINT_HIGH, "No maplist configured.\n");
+	}
+}
+
+/*
+=================
+Cmd_Vote_f
+
+Handles vote commands.
+Usage: vote map <mapname>
+=================
+*/
+void Cmd_Vote_f(edict_t *ent)
+{
+	char *type;
+	char *arg;
+	int players, votes_needed;
+
+	if (gi.argc() < 2) {
+		gi.cprintf(ent, PRINT_HIGH, "Usage: vote map <mapname>\n");
+		return;
+	}
+
+	type = gi.argv(1);
+
+	if (Q_stricmp(type, "map") == 0) {
+		// Check if map votes are enabled
+		if (!((int)g_vote_mask->value & 1)) {
+			gi.cprintf(ent, PRINT_HIGH, "Map voting is disabled.\n");
+			return;
+		}
+
+		if (gi.argc() < 3) {
+			gi.cprintf(ent, PRINT_HIGH, "Usage: vote map <mapname>\n");
+			return;
+		}
+
+		arg = gi.argv(2);
+
+		// Check if a vote is already in progress
+		if (level.vote_active) {
+			gi.cprintf(ent, PRINT_HIGH, "A vote is already in progress for '%s'.\n", level.vote_map);
+			return;
+		}
+
+		// Check if spectator
+		if (ent->client->resp.spectator) {
+			gi.cprintf(ent, PRINT_HIGH, "Spectators cannot call votes.\n");
+			return;
+		}
+
+		// Check if the map is in the maplist
+		if (!IsMapInMaplist(arg)) {
+			gi.cprintf(ent, PRINT_HIGH, "Map '%s' is not in the map pool. Use 'maplist' to see available maps.\n", arg);
+			return;
+		}
+
+		// Start the vote
+		level.vote_active = true;
+		strncpy(level.vote_map, arg, sizeof(level.vote_map) - 1);
+		level.vote_map[sizeof(level.vote_map) - 1] = '\0';
+		level.vote_endtime = level.time + g_vote_time->value;
+		level.vote_yes = 1;  // Initiator automatically votes yes
+		level.vote_no = 0;
+		level.vote_initiator = ent;
+		ent->client->resp.vote = 1;
+
+		players = 0;
+		for (int i = 0; i < maxclients->value; i++) {
+			edict_t *cl = g_edicts + 1 + i;
+			if (!cl->inuse || !cl->client)
+				continue;
+			if (cl->client->resp.spectator)
+				continue;
+			players++;
+		}
+		votes_needed = (players / 2) + 1;
+
+		gi.bprintf(PRINT_HIGH, "%s called a vote to change map to '%s'. (%d/%d votes needed)\n",
+			ent->client->pers.netname, arg, level.vote_yes, votes_needed);
+		gi.bprintf(PRINT_HIGH, "Type 'yes' or 'no' to vote. %.0f seconds remaining.\n", g_vote_time->value);
+	} else {
+		gi.cprintf(ent, PRINT_HIGH, "Unknown vote type. Usage: vote map <mapname>\n");
+	}
+}
+
+/*
+=================
+Cmd_Yes_f
+
+Vote yes on the current vote.
+=================
+*/
+void Cmd_Yes_f(edict_t *ent)
+{
+	int players, votes_needed;
+
+	if (!level.vote_active) {
+		gi.cprintf(ent, PRINT_HIGH, "No vote in progress.\n");
+		return;
+	}
+
+	if (ent->client->resp.spectator) {
+		gi.cprintf(ent, PRINT_HIGH, "Spectators cannot vote.\n");
+		return;
+	}
+
+	if (ent->client->resp.vote != 0) {
+		gi.cprintf(ent, PRINT_HIGH, "You have already voted.\n");
+		return;
+	}
+
+	ent->client->resp.vote = 1;
+	level.vote_yes++;
+
+	players = 0;
+	for (int i = 0; i < maxclients->value; i++) {
+		edict_t *cl = g_edicts + 1 + i;
+		if (!cl->inuse || !cl->client)
+			continue;
+		if (cl->client->resp.spectator)
+			continue;
+		players++;
+	}
+	votes_needed = (players / 2) + 1;
+
+	gi.bprintf(PRINT_HIGH, "%s voted yes. (%d/%d)\n", 
+		ent->client->pers.netname, level.vote_yes, votes_needed);
+}
+
+/*
+=================
+Cmd_No_f
+
+Vote no on the current vote.
+=================
+*/
+void Cmd_No_f(edict_t *ent)
+{
+	int players, votes_needed;
+
+	if (!level.vote_active) {
+		gi.cprintf(ent, PRINT_HIGH, "No vote in progress.\n");
+		return;
+	}
+
+	if (ent->client->resp.spectator) {
+		gi.cprintf(ent, PRINT_HIGH, "Spectators cannot vote.\n");
+		return;
+	}
+
+	if (ent->client->resp.vote != 0) {
+		gi.cprintf(ent, PRINT_HIGH, "You have already voted.\n");
+		return;
+	}
+
+	ent->client->resp.vote = -1;
+	level.vote_no++;
+
+	players = 0;
+	for (int i = 0; i < maxclients->value; i++) {
+		edict_t *cl = g_edicts + 1 + i;
+		if (!cl->inuse || !cl->client)
+			continue;
+		if (cl->client->resp.spectator)
+			continue;
+		players++;
+	}
+	votes_needed = (players / 2) + 1;
+
+	gi.bprintf(PRINT_HIGH, "%s voted no. (%d no votes)\n", 
+		ent->client->pers.netname, level.vote_no);
+}
+
 
 /*
 =================
@@ -952,6 +1188,31 @@ void ClientCommand (edict_t *ent)
 	if (Q_stricmp (cmd, "help") == 0)
 	{
 		Cmd_Help_f (ent);
+		return;
+	}
+	if (Q_stricmp (cmd, "maplist") == 0)
+	{
+		Cmd_Maplist_f (ent);
+		return;
+	}
+	if (Q_stricmp (cmd, "nextmap") == 0)
+	{
+		Cmd_Nextmap_f (ent);
+		return;
+	}
+	if (Q_stricmp (cmd, "vote") == 0)
+	{
+		Cmd_Vote_f (ent);
+		return;
+	}
+	if (Q_stricmp (cmd, "yes") == 0)
+	{
+		Cmd_Yes_f (ent);
+		return;
+	}
+	if (Q_stricmp (cmd, "no") == 0)
+	{
+		Cmd_No_f (ent);
 		return;
 	}
 
